@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { adminClient, callerOrg, parasutEnv } from '@/lib/parasut-server';
+import { adminClient, callerOrg, isDevhub, parasutEnv } from '@/lib/parasut-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   if (c.error && /relation|does not exist/i.test(c.error.message)) return NextResponse.json({ error: 'parasut.sql dosyası Supabase\'de çalıştırılmamış.' }, { status: 400 });
   const { refresh_token, ...rest } = (c.data || {}) as any;
   return NextResponse.json({
-    org_name: org.data?.name || null, is_admin: who.isAdmin, missing_env: env.missing,
+    org_name: org.data?.name || null, is_admin: who.isAdmin, missing_env: env.missing, devhub: isDevhub(),
     status: c.data ? { ...rest, connected: !!refresh_token } : { connected: false },
     documents: d.data || [], customers: (cu.data || []).filter((x: any) => !x.merged_into),
   });

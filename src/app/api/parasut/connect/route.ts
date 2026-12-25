@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { adminClient, authorizeUrl, callerOrg, exchangeCode, exchangePassword, listCompanies, parasutEnv } from '@/lib/parasut-server';
+import { adminClient, authorizeUrl, beginOAuth, callerOrg, exchangeCode, exchangePassword, isDevhub, listCompanies, OAUTH_COOKIE, OAUTH_TTL, parasutEnv } from '@/lib/parasut-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +9,12 @@ export async function GET(request: Request) {
   if (env.missing.length) return NextResponse.json({ error: 'Sunucuda eksik ayar: ' + env.missing.join(', ') }, { status: 501 });
   const who = await callerOrg(request);
   if ('error' in who) return NextResponse.json({ error: who.error }, { status: who.status });
-  return NextResponse.json({ url: authorizeUrl() });
+  if (!isDevhub()) return NextResponse.json({ url: authorizeUrl() });
+  if (!who.isAdmin) return NextResponse.json({ error: 'Paraşüt bağlantısını yalnızca yönetici kurabilir.' }, { status: 403 });
+  const { url, cookie } = beginOAuth(who.orgId, who.userId);
+  const res = NextResponse.json({ url });
+  res.cookies.set(OAUTH_COOKIE, cookie, { httpOnly: true, secure: true, sameSite: 'lax', path: '/api/parasut', maxAge: OAUTH_TTL });
+  return res;
 }
 
 // Bağlan: Paraşüt yetki kodu VEYA (bir kez kullanılıp saklanmayan) e-posta + şifre
@@ -19,6 +24,7 @@ export async function POST(request: Request) {
   const who = await callerOrg(request);
   if ('error' in who) return NextResponse.json({ error: who.error }, { status: who.status });
   if (!who.isAdmin) return NextResponse.json({ error: 'Paraşüt bağlantısını yalnızca yönetici kurabilir.' }, { status: 403 });
+  if (isDevhub()) return NextResponse.json({ error: 'Bağlantı artık "Paraşüt ile bağlan" düğmesiyle kuruluyor. Sayfayı yenileyin.' }, { status: 400 });
   let body: any; try { body = await request.json(); } catch { return NextResponse.json({ error: 'Geçersiz istek' }, { status: 400 }); }
   try {
     const t = body.code ? await exchangeCode(String(body.code)) : body.username && body.password ? await exchangePassword(String(body.username), String(body.password)) : null;

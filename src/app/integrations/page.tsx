@@ -37,11 +37,12 @@ export default function IntegrationsPage() {
     return j;
   };
   const [orgName, setOrgName] = useState<string | null>(null);
+  const [devhub, setDevhub] = useState(false);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
       const r = await call('/api/parasut/status', 'GET');
-      setReady(true); setLoadErr(null); setSt(r.status); setDocs(r.documents || []); setCustomers(r.customers || []); setOrgName(r.org_name);
+      setReady(true); setLoadErr(null); setSt(r.status); setDocs(r.documents || []); setCustomers(r.customers || []); setOrgName(r.org_name); setDevhub(!!r.devhub);
       if (r.missing_env?.length) setLoadErr('Vercel\'de eksik ayar: ' + r.missing_env.join(', ') + ' — ekleyip Redeploy yapın.');
     } catch (e: any) {
       if (/parasut\.sql/.test(e.message)) setReady(false); else setLoadErr(e.message);
@@ -49,14 +50,22 @@ export default function IntegrationsPage() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  // Paraşüt'ten dönüş: sonucu göster, adres çubuğunu temizle
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search), p = q.get('parasut');
+    if (!p) return;
+    setMsg(p === 'ok' ? { ok: true, text: 'Paraşüt bağlandı. "Bağlantıyı test et" ile kontrol edebilirsiniz.' } : { ok: false, text: q.get('mesaj') || 'Paraşüt bağlantısı kurulamadı.' });
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []);
 
   const run = async (key: string, fn: () => Promise<any>, okText?: (r: any) => string) => {
     setBusy(key); setMsg(null);
-    try { const r = await fn(); if (okText) setMsg({ ok: true, text: okText(r) }); await load(); return r; }
+    try { const r = await fn(); if (okText) setMsg({ ok: !(r?.failed), text: okText(r) }); await load(); return r; }
     catch (e: any) { setMsg({ ok: false, text: e.message }); }
     finally { setBusy(null); }
   };
   const openAuthorize = () => run('auth', async () => { const r = await call('/api/parasut/connect', 'GET'); window.open(r.url, '_blank', 'noopener'); return r; });
+  const goParasut = () => run('auth', async () => { const r = await call('/api/parasut/connect', 'GET'); window.location.href = r.url; return r; });
   const connect = () => run('connect', async () => {
     const r = await call('/api/parasut/connect', 'POST', mode === 'code' ? { code } : cred);
     setCred({ username: '', password: '' }); setCode('');
@@ -66,7 +75,7 @@ export default function IntegrationsPage() {
   const loadCompanies = () => run('companies', async () => { const r = await call('/api/parasut/company', 'GET'); setCompanies(r.companies || []); return r; });
   const pickCompany = (id: string) => { const c = companies.find(x => x.id === id); run('pick', () => call('/api/parasut/company', 'POST', { company_id: id, company_name: c?.name }), () => 'Firma seçildi.'); };
   const test = () => run('test', () => call('/api/parasut/test'), r => `Bağlantı çalışıyor (${r.user}).${r.invoices_total !== undefined && r.invoices_total !== null ? ` Paraşüt'te ${r.invoices_total} satış faturası var.` : ''}${r.last_invoice ? ` Son fatura: ${r.last_invoice.issue_date}.` : ''}`);
-  const sync = () => run('sync', () => call('/api/parasut/sync'), r => `Eşitlendi (${r.seconds} sn): ${Object.entries(r.counts || {}).map(([k, v]) => `${KIND[k]} ${v}`).join(', ')}${r.matched ? ` · ${r.matched} fatura müşteriyle eşleşti` : ''}${r.errors?.length ? ` · Uyarı: ${r.errors.join(' | ')}` : ''}`);
+  const sync = () => run('sync', () => call('/api/parasut/sync'), r => r.failed ? `Eşitleme başarısız, yeni veri alınamadı. ${/yetkilendirme|401/.test(r.errors[0]) ? 'Paraşüt bağlantısının yenilenmesi gerekiyor. ' : ''}(${r.errors[0]})` : `Eşitlendi (${r.seconds} sn): ${Object.entries(r.counts || {}).map(([k, v]) => `${KIND[k]} ${v}`).join(', ')}${r.matched ? ` · ${r.matched} fatura müşteriyle eşleşti` : ''}${r.errors?.length ? ` · Uyarı: ${r.errors.join(' | ')}` : ''}`);
   const saveSettings = (patch: any) => run('settings', () => call('/api/parasut/settings', 'POST', patch), () => 'Ayar kaydedildi.');
   const disconnect = () => { if (!confirm('Paraşüt bağlantısı kaldırılsın mı? Eşitlenmiş faturalar raporlarda kalır.')) return; run('disc', () => call('/api/parasut/disconnect', 'POST', { purge: false }), () => 'Bağlantı kaldırıldı.'); };
   const matchMany = async (ids: string[], customerId: string) => {
@@ -114,6 +123,7 @@ export default function IntegrationsPage() {
             </div>
             {st?.connected && (
               <div className="flex flex-wrap gap-2">
+                {devhub && <Button variant="secondary" disabled={!!busy} onClick={goParasut}><Link2 className="h-4 w-4" />Yeniden bağlan</Button>}
                 <Button variant="secondary" disabled={!!busy} onClick={test}>{busy === 'test' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />}Bağlantıyı test et</Button>
                 <Button disabled={!!busy || !st.company_id} onClick={sync}>{busy === 'sync' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}{busy === 'sync' ? 'Eşitleniyor…' : 'Şimdi eşitle'}</Button>
                 <Button variant="ghost" disabled={!!busy} onClick={disconnect}><Unplug className="h-4 w-4" />Kaldır</Button>
@@ -121,7 +131,15 @@ export default function IntegrationsPage() {
             )}
           </div>
 
-          {!st?.connected && (
+          {!st?.connected && devhub && (
+            <div className="mt-4 space-y-3 rounded-xl border bg-slate-50 p-4 text-sm">
+              <p>Paraşüt'ün giriş sayfasına yönlendirilirsiniz; izin verince buraya geri dönersiniz. Şifreniz bu yazılıma girilmez.</p>
+              <Button disabled={!!busy} onClick={goParasut}>{busy === 'auth' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}Paraşüt ile bağlan</Button>
+              <p className="text-xs text-slate-500">Bağlantıyı yalnızca şirket yöneticisi kurabilir.</p>
+            </div>
+          )}
+
+          {!st?.connected && !devhub && (
             <div className="mt-4 rounded-xl border bg-slate-50 p-4">
               <div className="mb-3 flex rounded-lg border bg-white p-0.5 text-sm w-fit">
                 <button onClick={() => setMode('code')} className={`rounded-md px-3 py-1 ${mode === 'code' ? 'bg-indigo-600 text-white' : 'text-slate-600'}`}>Paraşüt yetki kodu ile</button>

@@ -1,9 +1,14 @@
 // Paraşüt API v4 — yalnızca sunucuda kullanılır (anahtarlar ortam değişkenlerinden okunur, koda yazılmaz)
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { normalizeName } from '@/lib/crm';
 
 const API = 'https://api.parasut.com';
 export const REDIRECT_URI = 'urn:ietf:wg:oauth:2.0:oob';
+const ID = 'https://id.parasut.com/realms/parasut/protocol/openid-connect';
+/** Paraşüt DevHub (yeni) bağlantısı: PARASUT_REDIRECT_URI tanımlıysa devreye girer; tanımlı değilse eski yöntem aynen çalışır. */
+export const devhubRedirect = () => (process.env.PARASUT_REDIRECT_URI || '').trim();
+export const isDevhub = () => devhubRedirect().startsWith('https://');
 
 export function parasutEnv() {
   const clientId = process.env.PARASUT_CLIENT_ID, clientSecret = process.env.PARASUT_CLIENT_SECRET;
@@ -22,6 +27,36 @@ export function serviceKeyKind(k: string): 'service' | 'public' | 'unknown' {
 export const adminClient = () => { const e = parasutEnv(); return createClient(e.url, e.service, { auth: { persistSession: false } }); };
 export const authorizeUrl = () =>
   `${API}/oauth/authorize?client_id=${encodeURIComponent(parasutEnv().clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&response_type=code`;
+
+// ------------------------------ DevHub: PKCE + state ------------------------------
+// state ve code_verifier, sunucu anahtarıyla şifrelenip kısa ömürlü httpOnly çerezde taşınır (tarayıcı okuyamaz).
+export const OAUTH_COOKIE = 'parasut_oauth';
+export const OAUTH_TTL = 600;   // saniye
+const cookieKey = () => createHash('sha256').update('parasut-oauth:' + parasutEnv().service).digest();
+interface OAuthState { state: string; verifier: string; orgId: string; userId: string; exp: number }
+
+export function beginOAuth(orgId: string, userId: string) {
+  const state = randomBytes(24).toString('base64url'), verifier = randomBytes(48).toString('base64url');
+  const payload: OAuthState = { state, verifier, orgId, userId, exp: Date.now() + OAUTH_TTL * 1000 };
+  const iv = randomBytes(12), ci = createCipheriv('aes-256-gcm', cookieKey(), iv);
+  const enc = Buffer.concat([ci.update(JSON.stringify(payload), 'utf8'), ci.final()]);
+  const q = new URLSearchParams({
+    client_id: parasutEnv().clientId, redirect_uri: devhubRedirect(), response_type: 'code', scope: 'openid offline_access', state,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+  });
+  return { url: `${ID}/auth?${q}`, cookie: Buffer.concat([iv, ci.getAuthTag(), enc]).toString('base64url') };
+}
+/** Çerezi çözer; süre veya state uyuşmazsa null */
+export function readOAuth(cookie: string | undefined, state: string | null): OAuthState | null {
+  if (!cookie || !state) return null;
+  try {
+    const b = Buffer.from(cookie, 'base64url'), d = createDecipheriv('aes-256-gcm', cookieKey(), b.subarray(0, 12), { authTagLength: 16 });
+    d.setAuthTag(b.subarray(12, 28));
+    const p: OAuthState = JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
+    const x = Buffer.from(p.state), y = Buffer.from(state);
+    return p.exp > Date.now() && x.length === y.length && timingSafeEqual(x, y) ? p : null;
+  } catch { return null; }
+}
 
 /** İsteği yapan personelin şirketi ve rolü (bayi kullanıcıları reddedilir).
  *  Süper admin, üst menüden seçtiği kurum adına işlem yapar (x-org-id başlığı). */
@@ -53,13 +88,14 @@ export async function callerOrg(request: Request): Promise<{ orgId: string; user
 // ------------------------------ Token ------------------------------
 async function tokenRequest(params: Record<string, string>) {
   const e = parasutEnv();
-  const body = new URLSearchParams({ client_id: e.clientId, client_secret: e.clientSecret, redirect_uri: REDIRECT_URI, ...params });
-  const r = await fetch(`${API}/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body });
+  const body = new URLSearchParams({ client_id: e.clientId, client_secret: e.clientSecret, redirect_uri: isDevhub() ? devhubRedirect() : REDIRECT_URI, ...params });
+  const r = await fetch(isDevhub() ? `${ID}/token` : `${API}/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body });
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok || !j.access_token) throw new Error(`Paraşüt yetkilendirme hatası (${r.status}): ${j.error_description || j.error || 'bilinmeyen'}`);
-  return { access_token: j.access_token as string, refresh_token: j.refresh_token as string, expires_at: new Date(Date.now() + (Number(j.expires_in) || 7200) * 1000 - 60_000).toISOString() };
+  return { access_token: j.access_token as string, refresh_token: (j.refresh_token || params.refresh_token) as string, expires_at: new Date(Date.now() + (Number(j.expires_in) || 7200) * 1000 - 60_000).toISOString() };
 }
 export const exchangeCode = (code: string) => tokenRequest({ grant_type: 'authorization_code', code: code.trim() });
+export const exchangeDevhubCode = (code: string, verifier: string) => tokenRequest({ grant_type: 'authorization_code', code, code_verifier: verifier });
 export const exchangePassword = (username: string, password: string) => tokenRequest({ grant_type: 'password', username: username.trim(), password });
 
 export interface Conn { organization_id: string; company_id: string | null; access_token: string; refresh_token: string; expires_at: string; sync_from?: string }
@@ -67,7 +103,15 @@ export interface Conn { organization_id: string; company_id: string | null; acce
 /** Süresi dolmuşsa yeniler ve kaydeder */
 export async function freshToken(admin: SupabaseClient, c: Conn): Promise<string> {
   if (c.access_token && new Date(c.expires_at).getTime() > Date.now()) return c.access_token;
-  const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: c.refresh_token });
+  let t: Awaited<ReturnType<typeof tokenRequest>>;
+  try { t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: c.refresh_token }); }
+  catch (e) {
+    // Aynı anda çalışan başka bir istek anahtarı yenilemiş olabilir: kayıtlı güncel anahtarı kullan
+    const { data: now } = await admin.from('parasut_connections').select('access_token, refresh_token, expires_at').eq('organization_id', c.organization_id).maybeSingle();
+    if (!now || now.refresh_token === c.refresh_token || new Date(now.expires_at).getTime() <= Date.now()) throw e;
+    Object.assign(c, now);
+    return now.access_token;
+  }
   await admin.from('parasut_connections').update(t).eq('organization_id', c.organization_id);
   Object.assign(c, t);
   return t.access_token;
@@ -239,6 +283,8 @@ export async function syncOrg(admin: SupabaseClient, orgId: string, fromOverride
     result.matched = matched;
   } catch (err: any) { result.errors.push('eşleştirme: ' + err.message); }
   result.seconds = Math.round((Date.now() - started) / 1000);
-  await admin.from('parasut_connections').update({ last_sync_at: new Date().toISOString(), last_sync: result }).eq('organization_id', orgId);
+  // Hiç belge alınamadıysa "son eşitleme" tarihini ilerletme: ekran güncelmiş gibi görünmesin
+  result.failed = result.errors.length > 0 && Object.values(result.counts).every(v => !v);
+  await admin.from('parasut_connections').update({ ...(result.failed ? {} : { last_sync_at: new Date().toISOString() }), last_sync: result }).eq('organization_id', orgId);
   return result;
 }
