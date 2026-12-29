@@ -69,8 +69,11 @@ export default function QuoteDocFields({ supabase, customerId, value, onChange, 
       // Bu müşteriye verilmiş son teklifin hitap / adres / imza bilgileri
       let lq = supabase.from('quotes').select('id, quote_number, revision, created_at, ' + CARRY.join(', ')).eq('customer_id', customerId).order('created_at', { ascending: false }).limit(15);
       if (excludeQuoteId) lq = lq.neq('id', excludeQuoteId);
-      const { data: qs } = await lq;
-      const prev = (qs || []).find((x: any) => x.customer_title || x.attention_to || x.recipient_address) || null;
+      const { data: qs, error: lqErr } = await lq;
+      if (lqErr) console.warn('Son teklif bilgisi okunamadı:', lqErr.message);
+      // En dolu olanı seç (ilgili kişi + adres ağırlıklı), eşitlikte en yenisi
+      const filled = (x: any) => (x.attention_to ? 3 : 0) + (x.recipient_address ? 3 : 0) + (x.customer_title ? 1 : 0) + (x.attention_title ? 1 : 0) + (x.acceptor_title ? 1 : 0) + (x.signer_name ? 1 : 0);
+      const prev = (qs || []).filter((x: any) => filled(x) > 0).sort((a: any, b: any) => filled(b) - filled(a))[0] || null;
       setLast(prev);
       // Yeni teklif: alanlar boşsa son tekliften, o da yoksa müşterinin ana kişisinden doldurulur (değiştirilebilir)
       const empty = !value.customer_title && !value.attention_to && !value.recipient_address;
