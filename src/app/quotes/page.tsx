@@ -134,6 +134,11 @@ export default function QuotesPage() {
   const [fxReady, setFxReady] = useState(false);   // doviz.sql kurulu mu
   
   const [doc, setDoc] = useState<QuoteDoc>(EMPTY_DOC);
+  // ---- Teklif taslağı: form açıkken her değişiklik tarayıcıda saklanır; başka sayfaya gidip dönünce kaldığınız yerden devam
+  const DRAFT_KEY = 'inspira-quote-draft-v1';
+  const [draftInfo, setDraftInfo] = useState<{ savedAt: string; label: string } | null>(null);
+  const readDraft = () => { try { const v = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); return v && v.savedAt && Date.now() - new Date(v.savedAt).getTime() < 30 * 864e5 ? v : null; } catch { return null; } };
+  const clearDraft = () => { try { localStorage.removeItem(DRAFT_KEY); } catch {} setDraftInfo(null); };
   const [docEdit, setDocEdit] = useState<(QuoteDoc & { valid_until: string; notes: string; subject: string }) | null>(null);
   const [formData, setFormData] = useState({
     customer_id: '',
@@ -250,6 +255,8 @@ export default function QuotesPage() {
   }, []);
 
   const openModal = () => {
+    if (readDraft() && window.confirm('Kaydedilmemiş bir teklif taslağınız var. Kaldığınız yerden devam etmek ister misiniz?\n\nTamam: taslağa devam\nİptal: taslağı silip yeni boş teklif')) { resumeDraft(); return; }
+    clearDraft();
     setDoc(EMPTY_DOC);
     setFormData({
       customer_id: '',
@@ -545,6 +552,7 @@ export default function QuotesPage() {
         if (revErr) throw revErr;
       }
 
+      clearDraft();
       setOpportunityLink(null);
       setRevisionSource(null);
       setModalOpen(false);
@@ -641,6 +649,36 @@ export default function QuotesPage() {
 
   const { subtotal, taxTotal, discountAmount, netTotal, total } = calculateTotals();
 
+  const draftHasContent = !!(formData.customer_id || formData.subject?.trim() || formData.notes?.trim() || items.some((it: any) => it.product_id));
+  useEffect(() => {
+    if (!modalOpen || !draftHasContent) return;
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({
+          savedAt: new Date().toISOString(), formData, items, doc, opportunityLink, revisionSource, revisionReason, paymentTerm, currency, exRate, rateDate,
+        }));
+      } catch {}
+    }, 400);
+    return () => clearTimeout(t);
+  }, [modalOpen, formData, items, doc, opportunityLink, revisionSource, revisionReason, paymentTerm, currency, exRate, rateDate]);
+  // Form kapalıyken saklı taslak varsa sayfanın üstünde "Devam et" çubuğu
+  useEffect(() => {
+    if (modalOpen) return;
+    const d = readDraft();
+    setDraftInfo(d ? { savedAt: d.savedAt, label: [customers.find((c: any) => c.id === d.formData?.customer_id)?.name, d.formData?.subject].filter(Boolean).join(' · ') || 'Başlıksız teklif' } : null);
+  }, [modalOpen, customers]);
+  const resumeDraft = () => {
+    const d = readDraft(); if (!d) return;
+    setFormData(d.formData); setItems(d.items?.length ? d.items : [{ product_id: '', quantity: 1, unit_price: 0, discount: 0, tax_rate: 20 }]);
+    setDoc({ ...EMPTY_DOC, ...(d.doc || {}) }); setOpportunityLink(d.opportunityLink || null); setRevisionSource(d.revisionSource || null);
+    setRevisionReason(d.revisionReason || ''); setPaymentTerm(d.paymentTerm ?? 30);
+    setCurrency(d.currency || 'TRY'); setExRate(d.exRate || 1); setRateDate(d.rateDate || null);
+    if (!fx) getRates().then(r => r && setFx(r));
+    setPendingFile(null);
+    setModalOpen(true);
+  };
+  const discardDraft = () => { clearDraft(); setModalOpen(false); };
+
   if (loading) {
     return (
       <div>
@@ -655,6 +693,14 @@ export default function QuotesPage() {
   return (
     <div>
       <Header title="Teklif Yönetimi" />
+      {draftInfo && !modalOpen && (
+        <div className="mx-4 mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 lg:mx-6">
+          <span className="font-semibold">Kaydedilmemiş teklif taslağınız var:</span>
+          <span className="min-w-0 flex-1 truncate">{draftInfo.label} · {new Date(draftInfo.savedAt).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}</span>
+          <Button size="sm" onClick={resumeDraft}>Kaldığım yerden devam et</Button>
+          <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Taslak silinsin mi?')) clearDraft(); }}>Sil</Button>
+        </div>
+      )}
       
       <div className="p-6">
         {/* İstatistik Kartları */}
@@ -883,11 +929,13 @@ export default function QuotesPage() {
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={revisionSource ? `Revizyon: ${quoteNo(revisionSource)} → Rev.${(Number(revisionSource.revision) || 0) + 1}` : 'Yeni Teklif Oluştur'}
-        size="lg"
-        
+        size="full"
+        closeOnBackdrop={false}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>İptal</Button>
+            <span className="mr-auto text-xs text-slate-500">{draftHasContent ? 'Taslak otomatik saklanıyor: kapatıp başka sayfaya gidebilir, sonra devam edebilirsiniz.' : ''}</span>
+            {draftHasContent && <Button variant="ghost" onClick={() => { if (window.confirm('Bu taslak silinsin mi? Girdiğiniz bilgiler kaybolur.')) discardDraft(); }}>Taslağı sil</Button>}
+            <Button variant="secondary" onClick={() => setModalOpen(false)}>{draftHasContent ? 'Kapat (taslak saklanır)' : 'İptal'}</Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? 'Kaydediliyor...' : revisionSource ? 'Revizyonu Oluştur' : 'Teklif Oluştur'}
             </Button>

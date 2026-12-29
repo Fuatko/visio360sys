@@ -236,16 +236,18 @@ interface ModalProps {
   title: string;
   children: ReactNode;
   footer?: ReactNode;
-  size?: 'md' | 'lg' | 'xl';
+  size?: 'md' | 'lg' | 'xl' | 'full';
+  /** false: dışarı tıklayınca kapanmaz (veri girilen formlar için) */
+  closeOnBackdrop?: boolean;
 }
 
-export function Modal({ isOpen, onClose, title, children, footer, size = 'md' }: ModalProps) {
-  const widths = { md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl' };
+export function Modal({ isOpen, onClose, title, children, footer, size = 'md', closeOnBackdrop = true }: ModalProps) {
+  const widths = { md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl', full: 'max-w-6xl' };
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="fixed inset-0 bg-black/50" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/50" onClick={closeOnBackdrop ? onClose : undefined} />
       <div className={cn('relative z-10 w-full mx-4 rounded-xl bg-white shadow-xl', widths[size])}>
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
@@ -256,7 +258,7 @@ export function Modal({ isOpen, onClose, title, children, footer, size = 'md' }:
             ✕
           </button>
         </div>
-        <div className="max-h-[70vh] overflow-y-auto p-4">{children}</div>
+        <div className={cn('overflow-y-auto p-4', size === 'full' ? 'max-h-[calc(100vh-170px)]' : 'max-h-[70vh]')}>{children}</div>
         {footer && (
           <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
             {footer}
