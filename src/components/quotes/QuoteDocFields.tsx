@@ -31,19 +31,26 @@ export const customerAddressBlock = (c: any) => [
   (c?.tax_office || c?.tax_number) ? `${c?.tax_office ? `${c.tax_office} V.D.` : ''}${c?.tax_office && c?.tax_number ? ' · ' : ''}${c?.tax_number ? `VKN ${c.tax_number}` : ''}` : '',
 ].filter(Boolean).join('\n');
 
+// Aynı müşterinin sonraki tekliflerine taşınan belge bilgileri (hitap, ilgili kişi, adres, kabul eden, imza, kaşe)
+const CARRY = ['customer_title', 'attention_to', 'attention_title', 'recipient_address', 'acceptor_title', 'signer_name', 'signer_title', 'show_stamp'] as const;
+const carryFrom = (q: any): Partial<QuoteDoc> => Object.fromEntries(CARRY.map(k => [k, k === 'show_stamp' ? !!q[k] : (q[k] || '')])) as any;
+
 /**
  * Teklif belgesi ayarları: müşteri adı / takma ad, ilgili kişi ve görevi, adres, kabul eden, imzalayan,
  * ticari koşullar, genel şartlar, kaşe-imza. Müşteri kartını değiştirmez; yalnızca bu teklifte geçerlidir.
  */
-export default function QuoteDocFields({ supabase, customerId, value, onChange, defaultSigner, defaultOpen = false, autoAttention = false }: {
+export default function QuoteDocFields({ supabase, customerId, value, onChange, defaultSigner, defaultOpen = false, autoAttention = false, excludeQuoteId }: {
   supabase: any; customerId: string; value: QuoteDoc; onChange: (patch: Partial<QuoteDoc>) => void;
   defaultSigner?: { name?: string; title?: string }; defaultOpen?: boolean; autoAttention?: boolean;
+  /** Düzenlenen teklifin kendisi ("son teklif" aramasında atlanır) */
+  excludeQuoteId?: string;
 }) {
   const [open, setOpen] = useState(defaultOpen || !!(value.customer_title || value.attention_to || value.recipient_address || value.acceptor_title || value.signer_name || value.delivery_terms || value.warranty_terms || value.extra_terms || value.standard_terms_override));
   const [cust, setCust] = useState<any>(null);
   const [contacts, setContacts] = useState<any[]>([]);
   const [lh, setLh] = useState<any>(null);
   const [saved, setSaved] = useState(false);
+  const [last, setLast] = useState<any>(null);   // bu müşteriye verilen son teklifin belge bilgileri
 
   useEffect(() => {
     supabase.from('quote_letterhead').select('*').maybeSingle().then((r: any) => setLh(r.data || {}));
@@ -59,8 +66,16 @@ export default function QuoteDocFields({ supabase, customerId, value, onChange, 
       const c = await supabase.from('customer_contacts').select('full_name, title, is_primary, is_active').eq('customer_id', customerId);
       const list = (c.data || []).filter((x: any) => x.is_active !== false).sort((a: any, b: any) => Number(!!b.is_primary) - Number(!!a.is_primary));
       setContacts(list);
-      // Yeni teklifte ilgili kişi boşsa müşterinin ana kişisi önerilir (değiştirilebilir)
-      if (autoAttention && list[0] && !value.attention_to) onChange({ attention_to: list[0].full_name, attention_title: value.attention_title || list[0].title || '' });
+      // Bu müşteriye verilmiş son teklifin hitap / adres / imza bilgileri
+      let lq = supabase.from('quotes').select('id, quote_number, revision, created_at, ' + CARRY.join(', ')).eq('customer_id', customerId).order('created_at', { ascending: false }).limit(15);
+      if (excludeQuoteId) lq = lq.neq('id', excludeQuoteId);
+      const { data: qs } = await lq;
+      const prev = (qs || []).find((x: any) => x.customer_title || x.attention_to || x.recipient_address) || null;
+      setLast(prev);
+      // Yeni teklif: alanlar boşsa son tekliften, o da yoksa müşterinin ana kişisinden doldurulur (değiştirilebilir)
+      const empty = !value.customer_title && !value.attention_to && !value.recipient_address;
+      if (autoAttention && empty && prev && !excludeQuoteId) onChange(carryFrom(prev));
+      else if (autoAttention && list[0] && !value.attention_to) onChange({ attention_to: list[0].full_name, attention_title: value.attention_title || list[0].title || '' });
     })();
   }, [customerId]);
 
@@ -93,7 +108,11 @@ export default function QuoteDocFields({ supabase, customerId, value, onChange, 
 
           {/* Müşteri bloğu */}
           <div className="space-y-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Teklif verilen</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Teklif verilen</p>
+              {last && <button type="button" onClick={() => onChange(carryFrom(last))} className="ml-auto flex items-center gap-1 text-[11px] text-indigo-600 hover:underline" title="Ad, ilgili kişi, adres, kabul eden, imzacı ve kaşe ayarı">
+                <Download className="h-3 w-3" />Son tekliften getir ({last.quote_number}{last.revision ? ` Rev.${last.revision}` : ''})</button>}
+            </div>
             <div className="grid gap-3 md:grid-cols-2">
               <div className="md:col-span-2">
                 <label className={lbl}>Kurum adı (teklifte görünecek)</label>

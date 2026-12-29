@@ -304,7 +304,7 @@ export default function QuotePrintPage() {
             <div><label className="text-sm font-medium text-slate-700">Notlar</label>
               <textarea rows={6} value={docEdit.notes} onChange={(e) => setDocEdit({ ...docEdit, notes: e.target.value })} placeholder="Teklifte 'Notlar' başlığı altında görünür; boş bırakırsanız bölüm kalkar."
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500" /></div>
-            <QuoteDocFields supabase={supabase} customerId={q.customer_id} value={docEdit} defaultOpen defaultSigner={{ name: lh.signer_name || q.rep?.name, title: lh.signer_title || q.rep?.title }}
+            <QuoteDocFields supabase={supabase} customerId={q.customer_id} value={docEdit} defaultOpen excludeQuoteId={q.id} defaultSigner={{ name: lh.signer_name || q.rep?.name, title: lh.signer_title || q.rep?.title }}
               onChange={(p) => setDocEdit({ ...docEdit, ...p })} />
             <div className="flex justify-end gap-2"><button onClick={() => setDocEdit(null)} className="rounded-lg border px-4 py-2 text-sm">Vazgeç</button><button disabled={busy} onClick={saveDoc} className="rounded-lg px-4 py-2 text-sm font-medium text-white" style={{ background: accent }}>{busy ? 'Kaydediliyor…' : 'Kaydet'}</button></div>
           </div>

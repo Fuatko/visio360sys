@@ -1174,7 +1174,7 @@ export default function QuotesPage() {
                   <div><label className="text-sm font-medium text-slate-700">Notlar</label>
                     <textarea rows={6} value={docEdit.notes} onChange={(e) => setDocEdit({ ...docEdit, notes: e.target.value })} placeholder="Teklifte 'Notlar' başlığı altında görünür; boş bırakırsanız bölüm kalkar."
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500" /></div>
-                  <QuoteDocFields supabase={supabase} customerId={sq.customer_id} value={docEdit} defaultOpen autoAttention onChange={(p) => setDocEdit({ ...docEdit, ...p })} />
+                  <QuoteDocFields supabase={supabase} customerId={sq.customer_id} value={docEdit} defaultOpen autoAttention excludeQuoteId={sq.id} onChange={(p) => setDocEdit({ ...docEdit, ...p })} />
                   <div className="flex justify-end gap-2">
                     <Button size="sm" variant="secondary" onClick={() => setDocEdit(null)}>Vazgeç</Button>
                     <Button size="sm" onClick={async () => {
